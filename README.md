@@ -33,6 +33,10 @@ kf-boot
 ```
 This will work if witness and watcher services are running on the same machine.
 
+`KF_BOOT_CORS_ALLOW_ORIGINS` defaults to `*`. Any website can submit signed
+onboarding requests against the visitor's IP quota. For private deployments,
+set a comma-separated list of wallet origins, such as `https://wallet.example`.
+
 ## Scope
 
 `kf-boot` owns:
@@ -133,8 +137,9 @@ There is no JSON bearer-session flow for these routes.
 
 ## Credential Mailboxes
 
-`kf-boot` provisions registrations on the separate `kf-mailbox` process. It does
-not receive, store, poll, expire, or delete message payloads.
+Mailboxes are off by default. Set `KF_BOOT_MBX_BOOT_URL` to the private HTTP(S)
+root of `kf-mailbox` to enable provisioning. `GET /bootstrap/config` reports
+this setting as `bootstrap.mailbox_enabled`.
 
 Introduce the recipient KEL on `/account`. Send `/account/mailboxes/create`
 signed by the owning account with `{account_aid, recipient_aid, binding}`.
@@ -156,7 +161,7 @@ account ownership and its allocation ID, and publishes:
 
 ```json
 {"mailbox_id":"...","recipient_aid":"...","eid":"<operator AID>",
- "url":"http://127.0.0.1:6732","oobis":[".../oobi/<operator>/controller"],
+ "url":"https://mailbox.example","oobis":[".../oobi/<operator>/controller"],
  "status":"active"}
 ```
 
@@ -175,9 +180,14 @@ EID. A backend 404 means already removed. Metadata stays until backend removal
 succeeds so failures can retry. Account expiry/deletion uses the same cleanup.
 Removing registration does not promise that the provider purges stored messages.
 
-Configure `KF_BOOT_MBX_BOOT_URL` (default `http://127.0.0.1:6731`). Configure the
-provider's advertised location with `KF_MAILBOX_PUBLIC_URL`. The account allocation
-limit defaults to ten recipients through `KF_BOOT_MAILBOX_LIMIT_PER_ACCOUNT`.
+While mailboxes are disabled, create and delete return HTTP 503. Listing and
+status still work. Restore the provider URL and restart Boot to resume pending
+retries. Send a new signed request for a failed create or delete. For blocked
+expiry cleanup, run `kf-boot cleanup blocked requeue`.
+
+Configure the provider's advertised location with `KF_MAILBOX_PUBLIC_URL`. The
+account allocation limit defaults to ten recipients through
+`KF_BOOT_MAILBOX_LIMIT_PER_ACCOUNT`.
 The provider owns public `PUT /`, native `POST /` query/SSE, message storage,
 retention, request and queue bounds, and read policy. These are no longer Boot
 configuration or guarantees.

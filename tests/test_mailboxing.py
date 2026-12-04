@@ -1,7 +1,8 @@
 """Account API orchestration of the standalone provider, without a hosted queue."""
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 from keri.app import habbing
@@ -10,12 +11,23 @@ from keri.core.eventing import messagize
 from keri.help.helping import toIso8601
 from keri.kering import Kinds, Vrsn_2_0
 
-from kfboot.basing import ACCOUNT_STATE_ONBOARDED, AccountRecord
+from kfboot.basing import (
+    ACCOUNT_STATE_ONBOARDED,
+    CLEANUP_TASK_ACCOUNT_CLEANUP,
+    AccountRecord,
+)
 from kfboot.boot_client import BootError
 from kfboot.mailboxing import BINDING_CLOCK_SKEW_SECONDS, BINDING_MAX_AGE_SECONDS
 from kfboot.operating import BootOperationDoer, BootOperationProcessor
 
-from .support import assert_reply_frame, build_exn, drain_do, post_cesr, register_aid
+from .support import (
+    assert_reply_frame,
+    build_exn,
+    drain_do,
+    post_cesr,
+    register_aid,
+    sweep_do,
+)
 
 
 @dataclass
@@ -67,17 +79,20 @@ def onboard(contract, hab):
     contract.ctx.store.saveAccount(AccountRecord(account_aid=hab.pre, status=ACCOUNT_STATE_ONBOARDED))
 
 
-def process(bundle):
+def process(bundle, *, failure_max_attempts=10):
     ctx = bundle.contract.ctx
     runner = BootOperationDoer(store=ctx.store, witness_boots=ctx.witness_boots,
                               watcher_boot=ctx.watcher_boot,
-                              processor=BootOperationProcessor(ctx.exchanger.provisioner, bundle.provider))
+                              processor=BootOperationProcessor(ctx.exchanger.provisioner, bundle.provider),
+                              failure_max_attempts=failure_max_attempts)
     return drain_do(runner.processDueDo(tymth=lambda: 0.0))
 
 
 @pytest.fixture
 def contract(contract_factory, request):
-    return contract_factory(**getattr(request, 'param', {}))
+    config = {'mbx_boot_url': 'http://mailbox.local'}
+    config.update(getattr(request, 'param', {}))
+    return contract_factory(**config)
 
 
 @pytest.fixture
@@ -108,6 +123,114 @@ def test_allocation_uses_deferred_provider_and_recipient_identity(mailbox_bundle
     assert allocated['recipient_aid'] == b.recipient.pre != b.account.pre
     assert allocated['oobis'] == [f'http://127.0.0.1:6732/oobi/{b.provider.eid}/controller']
     assert b.provider.allocations == [b.recipient.pre]
+
+
+@pytest.mark.parametrize('contract', [{'mbx_boot_url': ''}], indirect=True)
+def test_disabled_mailboxes_reject_mutations_without_enqueuing_work(mailbox_bundle):
+    b = mailbox_bundle
+    ctx = b.contract.ctx
+    created = request_mailbox(b.contract, b.account, b.recipient)
+    deleted = post_cesr(b.contract, '/account', build_exn(b.account, route='/account/mailboxes/delete', payload={
+        'recipient_aid': b.recipient.pre, 'mailbox_id': 'not-allocated'}))
+    assert created.status_code == deleted.status_code == 503
+    assert ctx.store.mailboxes.get(b.recipient.pre) is None
+    assert ctx.store.listBootOperations() == []
+    process(b)
+    assert b.provider.allocations == b.provider.deletions == []
+    listed = post_cesr(b.contract, '/account', build_exn(b.account, route='/account/mailboxes', payload={}))
+    _, reply = assert_reply_frame(b.contract, listed, route='/account/mailboxes')
+    assert reply.ked['a']['mailboxes'] == []
+
+
+@pytest.mark.parametrize('kind', ['create', 'delete'])
+@pytest.mark.parametrize('exhausted', [False, True])
+def test_disabled_mailbox_work_retains_ownership_and_recovers_after_reenable(mailbox_bundle, kind, exhausted):
+    b = mailbox_bundle
+    ctx = b.contract.ctx
+    created = create(b.contract, b.account, b.recipient)
+    operation_id = created['operation']['operation_id']
+    if kind == 'delete':
+        process(b)
+        response = post_cesr(b.contract, '/account', build_exn(b.account, route='/account/mailboxes/delete', payload={
+            'recipient_aid': b.recipient.pre, 'mailbox_id': created['mailbox']['mailbox_id']}))
+        _, reply = assert_reply_frame(b.contract, response, route='/account/mailboxes/delete')
+        operation_id = reply.ked['a']['operation']['operation_id']
+    retained = ctx.store.mailboxes.get(b.recipient.pre)
+    enabled_config = ctx.config
+    ctx.config = ctx.exchanger.ctx.config = replace(enabled_config, mbx_boot_url='')
+    try:
+        process(b, failure_max_attempts=1 if exhausted else 10)
+        operation = ctx.store.getBootOperation(operation_id)
+        assert operation.state == ('failed' if exhausted else 'pending')
+        assert operation.attempt_count == 1
+        assert 'disabled' in operation.last_error
+        assert ctx.store.mailboxes.get(b.recipient.pre) == retained
+        assert b.provider.allocations == ([] if kind == 'create' else [b.recipient.pre])
+        assert b.provider.deletions == []
+        with pytest.raises(BootError, match='disabled'):
+            drain_do(ctx.exchanger.provisioner.deleteAccountMailboxesDo(
+                b.account.pre, mailbox_boot=b.provider, tymth=lambda: 0.0))
+        assert ctx.store.mailboxes.get(b.recipient.pre) == retained
+        with pytest.raises(RuntimeError):
+            ctx.store.deleteAccount(b.account.pre)
+    finally:
+        ctx.config = ctx.exchanger.ctx.config = enabled_config
+    if exhausted:
+        if kind == 'create':
+            retried = create(b.contract, b.account, b.recipient)
+        else:
+            response = post_cesr(b.contract, '/account', build_exn(b.account, route='/account/mailboxes/delete', payload={
+                'recipient_aid': b.recipient.pre, 'mailbox_id': retained.mailbox_id}))
+            _, reply = assert_reply_frame(b.contract, response, route='/account/mailboxes/delete')
+            retried = reply.ked['a']
+        assert retried['mailbox']['mailbox_id'] == retained.mailbox_id
+        assert retried['operation']['operation_id'] != operation_id
+        operation_id = retried['operation']['operation_id']
+    else:
+        ctx.store.rescheduleBootOperation(operation_id, due_at=datetime.now(UTC).isoformat())
+    # Stop after the mailbox state is saved but before the operation result is saved.
+    with patch.object(ctx.store, 'succeedBootOperation', side_effect=InterruptedError), pytest.raises(InterruptedError):
+        process(b)
+    status = 'active' if kind == 'create' else 'deleted'
+    assert ctx.store.mailboxes.get(b.recipient.pre).status == status
+    ctx.config = ctx.exchanger.ctx.config = replace(enabled_config, mbx_boot_url='')
+    assert ctx.store.requeueClaimedBootOperations() == 1
+    process(b, failure_max_attempts=1)
+    operation = ctx.store.getBootOperation(operation_id)
+    assert operation.state == 'succeeded'
+    assert operation.result['mailbox']['status'] == status
+    assert b.provider.allocations == [b.recipient.pre]
+    assert b.provider.deletions == ([b.recipient.pre] if kind == 'delete' else [])
+
+
+def test_disabled_provider_keeps_expiry_cleanup_debt_until_reenabled(mailbox_bundle):
+    b = mailbox_bundle
+    ctx = b.contract.ctx
+    create(b.contract, b.account, b.recipient)
+    process(b)
+    retained = ctx.store.mailboxes.get(b.recipient.pre)
+    provisioner = ctx.exchanger.provisioner
+    provisioner.configureCleanupBootClients(witness_boots=ctx.witness_boots,
+                                           watcher_boot=ctx.watcher_boot, mailbox_boot=b.provider)
+    ctx.exchanger.expirer.markAccountExpired(ctx.store.getAccount(b.account.pre))
+    enabled_config = ctx.config
+    ctx.config = ctx.exchanger.ctx.config = replace(enabled_config, mbx_boot_url='')
+    try:
+        result = sweep_do(ctx.exchanger.expirer, batch_size=1)
+        assert result['accounts_cleaned'] == 0
+        assert ctx.store.getAccount(b.account.pre).resources_cleaned_at == ''
+        assert ctx.store.mailboxes.get(b.recipient.pre) == retained
+        assert b.provider.deletions == []
+        task = ctx.store.getCleanupTask(CLEANUP_TASK_ACCOUNT_CLEANUP, b.account.pre)
+        assert 'disabled' in task.last_error
+        assert task.due_at
+    finally:
+        ctx.config = ctx.exchanger.ctx.config = enabled_config
+    result = sweep_do(ctx.exchanger.expirer, batch_size=1, now=task.due_at)
+    assert result['accounts_cleaned'] == 1
+    assert ctx.store.getAccount(b.account.pre).resources_cleaned_at
+    assert ctx.store.mailboxes.get(b.recipient.pre).status == 'deleted'
+    assert b.recipient.pre not in b.provider.registered
 
 
 def test_allocation_retry_recovers_one_provider_registration(mailbox_bundle):

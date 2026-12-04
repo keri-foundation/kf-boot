@@ -47,7 +47,6 @@ Set environment variables pointing to the witness and watcher services:
    export KF_BOOT_WIT_PUBLIC_URL=http://127.0.0.1:5632
    export KF_BOOT_WAT_BOOT_URL=http://127.0.0.1:7631
    export KF_BOOT_WAT_PUBLIC_URL=http://127.0.0.1:7632
-   export KF_BOOT_MBX_BOOT_URL=http://127.0.0.1:6731
 
 Then start the service:
 
@@ -196,6 +195,14 @@ Account (``/account``)
 
 Mailbox setup
 ~~~~~~~~~~~~~
+
+Mailbox support is opt-in (``KF_BOOT_MBX_BOOT_URL`` defaults to empty). Set it
+to the standalone ``kf-mailbox`` private service root to enable provisioning::
+
+   export KF_BOOT_MBX_BOOT_URL=https://mailbox-provider.example
+
+``bootstrap.mailbox_enabled`` reflects whether this URL is configured (not
+provider health); wallets should check it before requesting a mailbox.
 
 Complete account onboarding, introduce the recipient KEL and send the account
 request with a recipient-signed binding. Follow the existing operation status

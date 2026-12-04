@@ -27,10 +27,6 @@ class CesrSurfaceEnd:
         self.surface = surface
 
     def on_post(self, req: falcon.Request, rep: falcon.Response) -> None:
-        if req.method == "OPTIONS":
-            rep.status = falcon.HTTP_200
-            return
-
         rep.set_header("Cache-Control", "no-cache")
 
         cr = _parseCesrHttpRequest(req=req, surface=self.surface)

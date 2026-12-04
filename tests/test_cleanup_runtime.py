@@ -186,8 +186,9 @@ def test_cleanup_doer_active_tock_is_separate_from_cleanup_interval():
     assert cleanup.tock == 0.05
 
 
-def test_runtime_build_doers_configures_cleanup_hio_boot_clients(tmp_path):
-    config = make_config(tmp_path, cleanup_interval_seconds=60)
+@pytest.mark.parametrize("mailbox_url", ["", "http://mailbox.local"])
+def test_runtime_build_doers_configures_cleanup_hio_boot_clients(tmp_path, mailbox_url):
+    config = make_config(tmp_path, cleanup_interval_seconds=60, mbx_boot_url=mailbox_url)
     app, ctx = create_app(config=config, temp=True)
     try:
         doers = build_doers(app, ctx)
@@ -208,6 +209,11 @@ def test_runtime_build_doers_configures_cleanup_hio_boot_clients(tmp_path):
         assert isinstance(provisioner.cleanup_watcher_boot, HioBootClient)
         assert provisioner.cleanup_watcher_boot.clienter is cleanup.clienter
         assert ctx.watcher_boot is not provisioner.cleanup_watcher_boot
+        if mailbox_url:
+            assert isinstance(provisioner.cleanup_mailbox_boot, HioBootClient)
+            assert provisioner.cleanup_mailbox_boot.clienter is cleanup.clienter
+        else:
+            assert provisioner.cleanup_mailbox_boot is None
     finally:
         ctx.close(clear=True)
 

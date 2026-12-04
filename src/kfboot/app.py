@@ -19,6 +19,13 @@ from kfboot.sweeping import CleanupState
 
 logger = help.ogler.getLogger(__name__)
 
+
+class BrowserCORSMiddleware(falcon.CORSMiddleware):
+    def process_response(self, req, resp, resource, req_succeeded):
+        super().process_response(req, resp, resource, req_succeeded)
+        resp.append_header("Vary", "Origin")
+
+
 DEFAULT_KRAM_CONFIG = {
     "kram": {
         "enabled": True,
@@ -134,6 +141,10 @@ def create_app(config: Config | None = None, *, temp: bool = False) -> tuple[fal
     logger.info(
         "App config loaded and app is starting"
     )
+    app = falcon.App(middleware=BrowserCORSMiddleware(
+        allow_origins=config.cors_allow_origins,
+        expose_headers=("cesr-attachment", "keri-aid", "cesr-date", "content-type", "retry-after"),
+    ))
     # Instantiate store
     store = Store(
         config.db_path,
@@ -208,7 +219,6 @@ def create_app(config: Config | None = None, *, temp: bool = False) -> tuple[fal
     ctx.parser = parser
     ctx.exchanger = exchanger
 
-    app = falcon.App()
     app.add_route("/health", HealthEnd(ctx))
     app.add_route("/bootstrap/config", BootstrapConfigEnd(ctx))
     app.add_route(config.onboarding_path, CesrSurfaceEnd(ctx, surface="onboarding"))

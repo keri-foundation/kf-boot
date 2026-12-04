@@ -542,6 +542,8 @@ class AccountMailboxCreateHandler(AccountMailboxesHandler):
     resource = "/account/mailboxes/create"
 
     def handleEvent(self, serder, **kwa):
+        if not self.exchanger.ctx.config.mbx_boot_url:
+            raise falcon.HTTPServiceUnavailable(title="Mailbox provider is disabled")
         payload = dict(extractExnPayload(serder))
         payload["account_aid"] = serder.pre
         recipient = requiredStr(payload, "recipient_aid")
@@ -564,6 +566,8 @@ class AccountMailboxDeleteHandler(AccountMailboxesHandler):
     resource = "/account/mailboxes/delete"
 
     def handleEvent(self, serder, **kwa):
+        if not self.exchanger.ctx.config.mbx_boot_url:
+            raise falcon.HTTPServiceUnavailable(title="Mailbox provider is disabled")
         payload = extractExnPayload(serder)
         record = self.exchanger.ctx.store.mailboxes.require(
             requiredStr(payload, "recipient_aid"), account_aid=serder.pre,

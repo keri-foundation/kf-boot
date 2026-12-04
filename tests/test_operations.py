@@ -658,12 +658,14 @@ def test_boot_operation_doer_fails_unexpected_processor_errors(tmp_path):
         store.close()
 
 
-def test_runtime_build_doers_configures_operation_hio_boot_clients(tmp_path):
+@pytest.mark.parametrize("mailbox_url", ["", "http://mailbox.local"])
+def test_runtime_build_doers_configures_operation_hio_boot_clients(tmp_path, mailbox_url):
     config = make_config(
         tmp_path,
         cleanup_interval_seconds=0,
         cleanup_block_after_attempts=2,
         operation_failure_max_attempts=3,
+        mbx_boot_url=mailbox_url,
     )
     app, ctx = create_app(config=config, temp=True)
     try:
@@ -678,5 +680,10 @@ def test_runtime_build_doers_configures_operation_hio_boot_clients(tmp_path):
         assert isinstance(operation_doer.watcher_boot, HioBootClient)
         assert operation_doer.watcher_boot.clienter is operation_doer.clienter
         assert operation_doer.failure_max_attempts == 3
+        if mailbox_url:
+            assert isinstance(operation_doer.processor.mailbox_boot, HioBootClient)
+            assert operation_doer.processor.mailbox_boot.clienter is operation_doer.clienter
+        else:
+            assert operation_doer.processor.mailbox_boot is None
     finally:
         ctx.close(clear=True)
