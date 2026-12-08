@@ -353,3 +353,37 @@ def test_config_rejects_nonpositive_session_ttl(tmp_path):
 def test_config_requires_http_origins(tmp_path, origins):
     with pytest.raises(ValueError):
         make_config(tmp_path, cors_allow_origins=origins)
+
+
+def test_config_from_env_parses_trusted_proxies(monkeypatch):
+    monkeypatch.delenv("KF_BOOT_WITNESS_BACKENDS", raising=False)
+    monkeypatch.setenv("KF_BOOT_WIT_BOOT_URL", "http://boot.local/witness/")
+    monkeypatch.setenv("KF_BOOT_WIT_PUBLIC_URL", "https://witness.example/")
+    monkeypatch.setenv("KF_BOOT_WAT_BOOT_URL", "http://boot.local/watchers/")
+    monkeypatch.setenv("KF_BOOT_WAT_PUBLIC_URL", "https://watcher.example/")
+    monkeypatch.setenv("KF_BOOT_TRUSTED_PROXIES", "10.0.0.1")
+
+    assert Config.from_env().trusted_proxies == frozenset({"10.0.0.1"})
+
+
+def test_config_from_env_defaults_to_no_trusted_proxies(monkeypatch):
+    monkeypatch.delenv("KF_BOOT_WITNESS_BACKENDS", raising=False)
+    monkeypatch.delenv("KF_BOOT_TRUSTED_PROXIES", raising=False)
+    monkeypatch.setenv("KF_BOOT_WIT_BOOT_URL", "http://boot.local/witness/")
+    monkeypatch.setenv("KF_BOOT_WIT_PUBLIC_URL", "https://witness.example/")
+    monkeypatch.setenv("KF_BOOT_WAT_BOOT_URL", "http://boot.local/watchers/")
+    monkeypatch.setenv("KF_BOOT_WAT_PUBLIC_URL", "https://watcher.example/")
+
+    assert Config.from_env().trusted_proxies == frozenset()
+
+
+def test_config_from_env_rejects_invalid_trusted_proxy(monkeypatch):
+    monkeypatch.delenv("KF_BOOT_WITNESS_BACKENDS", raising=False)
+    monkeypatch.setenv("KF_BOOT_WIT_BOOT_URL", "http://boot.local/witness/")
+    monkeypatch.setenv("KF_BOOT_WIT_PUBLIC_URL", "https://witness.example/")
+    monkeypatch.setenv("KF_BOOT_WAT_BOOT_URL", "http://boot.local/watchers/")
+    monkeypatch.setenv("KF_BOOT_WAT_PUBLIC_URL", "https://watcher.example/")
+    monkeypatch.setenv("KF_BOOT_TRUSTED_PROXIES", "relay")
+
+    with pytest.raises(ValueError):
+        Config.from_env()
