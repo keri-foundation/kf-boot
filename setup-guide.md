@@ -12,6 +12,8 @@ This guide walks through running a **`3-of-4`** witness threshold on **one machi
 
 **Startup order:** all **`witopnet`** instances → **`watopnet`** → **`kf-boot`**. **kf-boot** must reach every witness **boot** URL in **`KF_BOOT_WITNESS_BACKENDS`** before onboarding allocates a pool.
 
+**Optional credential mailboxes:** This base setup leaves `KF_BOOT_MBX_BOOT_URL` unset (`bootstrap.mailbox_enabled: false`). To enable mailboxes, run `kf-mailbox` separately and set `KF_BOOT_MBX_BOOT_URL` in `run-kf-boot.sh` (see `README.md` under *Credential Mailboxes*).
+
 ---
 
 ## Port plan (single host)

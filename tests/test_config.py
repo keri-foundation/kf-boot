@@ -46,6 +46,7 @@ def test_config_from_env_parses_witness_backend_pool(monkeypatch):
             "wit-4|http://127.0.0.1:5661|https://boot.example.com:5662"
         ),
     )
+    monkeypatch.setenv("KF_BOOT_CORS_ALLOW_ORIGINS", "http://[::ffff:192.0.2.1]:80, http://localhost:4173")
     monkeypatch.delenv("KF_BOOT_WIT_BOOT_URL", raising=False)
     monkeypatch.delenv("KF_BOOT_WIT_PUBLIC_URL", raising=False)
     monkeypatch.setenv("KF_BOOT_WAT_BOOT_URL", "http://boot.local/watchers")
@@ -54,13 +55,15 @@ def test_config_from_env_parses_witness_backend_pool(monkeypatch):
     config = Config.from_env()
 
     assert [backend.id for backend in config.witness_backends] == ["wit-1", "wit-2", "wit-3", "wit-4"]
+    assert config.cors_allow_origins == ("http://[::ffff:c000:201]", "http://localhost:4173")
     assert config.keri_dir is None
     assert config.wit_boot_url == "http://127.0.0.1:5631"
     assert config.wit_public_url == "https://boot.example.com:5632"
     assert config.bootstrap_account_options == ("1-of-1", "3-of-4")
 
 
-def test_config_from_env_uses_legacy_single_backend_fallback(monkeypatch):
+@pytest.mark.parametrize("mailbox_url", [None, "", "http://mailbox.local/"])
+def test_config_from_env_uses_legacy_single_backend_fallback(monkeypatch, mailbox_url):
     """Tests the legacy single-backend environment variables still build a valid config."""
     monkeypatch.delenv("KF_BOOT_WITNESS_BACKENDS", raising=False)
     monkeypatch.delenv("KF_BOOT_ACCOUNT_PROFILES", raising=False)
@@ -69,6 +72,10 @@ def test_config_from_env_uses_legacy_single_backend_fallback(monkeypatch):
     monkeypatch.setenv("KF_BOOT_WAT_BOOT_URL", "http://boot.local/watchers/")
     monkeypatch.setenv("KF_BOOT_WAT_PUBLIC_URL", "https://watcher.example/")
     monkeypatch.setenv("KF_BOOT_BOOTSTRAP_WATCHER_REQUIRED", "false")
+    if mailbox_url is None:
+        monkeypatch.delenv("KF_BOOT_MBX_BOOT_URL", raising=False)
+    else:
+        monkeypatch.setenv("KF_BOOT_MBX_BOOT_URL", mailbox_url)
 
     config = Config.from_env()
 
@@ -77,6 +84,16 @@ def test_config_from_env_uses_legacy_single_backend_fallback(monkeypatch):
     assert config.wit_public_url == "https://witness.example"
     assert config.bootstrap_account_options == ("1-of-1",)
     assert config.bootstrap_watcher_required is False
+    assert config.mbx_boot_url == (mailbox_url or "").rstrip("/")
+
+
+def test_mailbox_provider_rejects_invalid_root_from_env(monkeypatch):
+    monkeypatch.setenv("KF_BOOT_WITNESS_BACKENDS", "wit|http://wit.local|https://wit.local")
+    monkeypatch.setenv("KF_BOOT_WAT_BOOT_URL", "http://wat.local")
+    monkeypatch.setenv("KF_BOOT_WAT_PUBLIC_URL", "https://wat.local")
+    monkeypatch.setenv("KF_BOOT_MBX_BOOT_URL", "/")
+    with pytest.raises(ValueError, match="mbx_boot_url"):
+        Config.from_env()
 
 
 def test_config_from_env_parses_account_profiles(monkeypatch):
@@ -326,3 +343,13 @@ def test_config_rejects_duplicate_witness_backend_identity(tmp_path, witness_bac
 def test_config_rejects_nonpositive_session_ttl(tmp_path):
     with pytest.raises(ValueError, match="session_ttl_seconds must be greater than 0"):
         make_config(tmp_path, session_ttl_seconds=0)
+
+
+@pytest.mark.parametrize("origins", [
+    "", "null", "https://wallet.example/path", "https://wallet.example:99999",
+    "https://user@wallet.example", "*,https://wallet.example",
+    "http://4294967296", "http://0x100000000", "http://127.16777216",
+])
+def test_config_requires_http_origins(tmp_path, origins):
+    with pytest.raises(ValueError):
+        make_config(tmp_path, cors_allow_origins=origins)

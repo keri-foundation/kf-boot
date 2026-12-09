@@ -51,8 +51,9 @@ def build_doers(app, ctx: Context) -> list:
             watcher_boot=operation_watcher_boot,
             processor=BootOperationProcessor(
                 provisioner=ctx.exchanger.provisioner,
-                mailbox_boot=HioBootClient(ctx.config.mbx_boot_url, clienter=operation_clienter,
-                                           timeout=ctx.config.boot_api_timeout_seconds),
+                mailbox_boot=(HioBootClient(ctx.config.mbx_boot_url, clienter=operation_clienter,
+                                           timeout=ctx.config.boot_api_timeout_seconds)
+                              if ctx.config.mbx_boot_url else None),
             ),
             clienter=operation_clienter,
             failure_max_attempts=ctx.config.operation_failure_max_attempts,
@@ -77,8 +78,9 @@ def build_doers(app, ctx: Context) -> list:
         ctx.exchanger.provisioner.configureCleanupBootClients(
             witness_boots=cleanup_witness_boots,
             watcher_boot=cleanup_watcher_boot,
-            mailbox_boot=HioBootClient(ctx.config.mbx_boot_url, clienter=clienter,
-                                       timeout=ctx.config.boot_api_timeout_seconds),
+            mailbox_boot=(HioBootClient(ctx.config.mbx_boot_url, clienter=clienter,
+                                       timeout=ctx.config.boot_api_timeout_seconds)
+                          if ctx.config.mbx_boot_url else None),
         )
         service_doers.append(
             CleanupDoer(

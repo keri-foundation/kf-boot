@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
+from ipaddress import IPv4Address, IPv6Address
 from urllib.parse import urlsplit
 
 from keri import help
@@ -32,6 +34,55 @@ def _parse_bool(value: str, default: bool) -> bool:
 
 def _normalize_url(value: str) -> str:
     return value.rstrip("/")
+
+
+def _normalize_ipv4_host(host: str) -> str:
+    """Expand a numeric browser host such as 127.1 to dotted IPv4."""
+    parts = host.removesuffix(".").split(".")
+    if len(parts) > 4:
+        raise ValueError(f"Invalid IPv4 host {host!r}.")
+    packed = bytearray()
+    for index, part in enumerate(parts):
+        if re.fullmatch(r"0x[0-9a-f]*", part):
+            value = int(part[2:] or "0", 16)
+        elif re.fullmatch(r"[0-9]+", part):
+            value = int(part, 8 if part.startswith("0") else 10)
+        else:
+            raise ValueError(f"Invalid IPv4 host {host!r}.")
+        # The final part occupies all remaining octets.
+        width = 5 - len(parts) if index == len(parts) - 1 else 1
+        if value >= 256 ** width:
+            raise ValueError(f"Invalid IPv4 host {host!r}.")
+        packed.extend(value.to_bytes(width, "big"))
+    return str(IPv4Address(bytes(packed)))
+
+
+def _normalize_cors_origin(origin: str) -> str:
+    """Return an HTTP(S) origin in the form sent by browsers."""
+    match = re.fullmatch(
+        r"(https?)://([a-z0-9._-]+|\[[0-9a-f:.]+\])(?::([0-9]+))?",
+        origin, re.IGNORECASE | re.ASCII,
+    )
+    if not match:
+        raise ValueError("cors_allow_origins must contain HTTP(S) origins or a single '*'.")
+    scheme, host, port_text = match.groups()
+    scheme = scheme.lower()
+    host = host.lower()
+    if host.startswith("["):
+        address = IPv6Address(host[1:-1])
+        host = f"[{address}]"
+        if address.ipv4_mapped is not None:
+            # Browsers write mapped IPv4 addresses as two hexadecimal IPv6 groups.
+            high, low = divmod(int(address.ipv4_mapped), 65536)
+            host = f"[::ffff:{high:x}:{low:x}]"
+    elif re.search(r"(?:^|\.)(?:[0-9]+|0x[0-9a-f]*)\.?$", host):
+        host = _normalize_ipv4_host(host)
+    port = int(port_text) if port_text is not None else None
+    if port is not None and port > 65535:
+        raise ValueError("CORS origin port must be at most 65535.")
+    if port is None or port == (443 if scheme == "https" else 80):
+        return f"{scheme}://{host}"
+    return f"{scheme}://{host}:{port}"
 
 
 ONBOARDING_ROUTES = {
@@ -290,17 +341,26 @@ class Config:
     cleanup_block_after_failure_age_seconds: float = 86400.0
     # Retention delay after account cleanup before final account deletion is allowed
     expired_account_retention_seconds: float = 0.0
-    mbx_boot_url: str = "http://127.0.0.1:6731"
+    mbx_boot_url: str = ""
     mailbox_limit_per_account: int = 10
+    cors_allow_origins: str | tuple[str, ...] = "*"
 
     def __post_init__(self) -> None:
+        origins = self.cors_allow_origins
+        if isinstance(origins, str):
+            origins = _split_str_csv(origins)
+        if not origins:
+            raise ValueError("cors_allow_origins must include an HTTP(S) origin or '*'.")
+        allowed = "*" if origins == ("*",) else tuple(_normalize_cors_origin(origin) for origin in origins)
+        object.__setattr__(self, "cors_allow_origins", allowed)
         if self.mailbox_limit_per_account <= 0:
             raise ValueError("mailbox_limit_per_account must be greater than 0.")
-        mailbox_boot = urlsplit(self.mbx_boot_url)
-        if (mailbox_boot.scheme not in {"http", "https"} or not mailbox_boot.netloc
-                or mailbox_boot.path not in {"", "/"} or mailbox_boot.query or mailbox_boot.fragment
-                or mailbox_boot.username or mailbox_boot.password):
-            raise ValueError("mbx_boot_url must be an HTTP(S) service root.")
+        if self.mbx_boot_url:
+            mailbox_boot = urlsplit(self.mbx_boot_url)
+            if (mailbox_boot.scheme not in {"http", "https"} or not mailbox_boot.netloc
+                    or mailbox_boot.path not in {"", "/"} or mailbox_boot.query or mailbox_boot.fragment
+                    or mailbox_boot.username or mailbox_boot.password):
+                raise ValueError("mbx_boot_url must be an HTTP(S) service root.")
         object.__setattr__(self, "mbx_boot_url", _normalize_url(self.mbx_boot_url))
         if self.bootstrap_api_requests_per_minute < 0:
             raise ValueError("bootstrap_api_requests_per_minute must be greater than or equal to 0.")
@@ -532,8 +592,9 @@ class Config:
             account_ttl_seconds=float(
                 _env("ACCOUNT_TTL_SECONDS", "172800")  # 48 hours
             ),
-            mbx_boot_url=_env("MBX_BOOT_URL", "http://127.0.0.1:6731").rstrip("/"),
+            mbx_boot_url=_env("MBX_BOOT_URL", ""),
             mailbox_limit_per_account=int(_env("MAILBOX_LIMIT_PER_ACCOUNT", "10")),
+            cors_allow_origins=_env("CORS_ALLOW_ORIGINS", "*"),
             closed_session_retention_seconds=(
                 float(closed_session_retention_env)
                 if closed_session_retention_env is not None

@@ -45,6 +45,8 @@ class Provisioner:
     def allocateMailboxDo(self, record, *, mailbox_boot, tymth, tock=0.0):
         if record.status != "pending":
             return
+        if not self.ctx.config.mbx_boot_url:
+            raise BootError("Mailbox provider is disabled; configure KF_BOOT_MBX_BOOT_URL to retry", status_code=503)
         account = self.ctx.store.getAccount(record.account_aid)
         if (account is None or account.status != ACCOUNT_STATE_ONBOARDED
                 or self.exchanger.activeAccountDeleteOperation(record.account_aid) is not None):
@@ -73,6 +75,8 @@ class Provisioner:
         current = self.ctx.store.mailboxes.get(record.recipient_aid)
         if current is None or current.mailbox_id != record.mailbox_id or current.status == "deleted":
             return
+        if not self.ctx.config.mbx_boot_url:
+            raise BootError("Mailbox provider is disabled; configure KF_BOOT_MBX_BOOT_URL to retry", status_code=503)
         record = current
         self.mailbox_deletions.add(key)
         try:

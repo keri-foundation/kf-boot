@@ -57,6 +57,7 @@ def test_public_discovery_stays_plain_json_and_reply_frames_prepend_boot_kel(con
 
     config = contract.simulate_get("/bootstrap/config")
     assert config.status_code == 200
+    assert config.headers["Vary"] == "Origin"
     assert config.json == {
         "bootstrap": {
             "account_options": [
@@ -64,7 +65,7 @@ def test_public_discovery_stays_plain_json_and_reply_frames_prepend_boot_kel(con
                 {"code": "3-of-4", "witness_count": 4, "toad": 3},
             ],
             "watcher_required": True,
-            "mailbox_enabled": True,
+            "mailbox_enabled": False,
         },
         "region": {"id": "test-region", "name": "Test Region"},
         "surfaces": {
@@ -83,6 +84,14 @@ def test_public_discovery_stays_plain_json_and_reply_frames_prepend_boot_kel(con
         assert reply.ked["r"] == "/onboarding/session/start"
         assert reply.ked["i"] == contract.ctx.host_hab.pre
         assert reply.ked["a"]["session_id"].startswith("sess_")
+
+
+@pytest.mark.parametrize("mailbox_url", ["", "http://mailbox.local/"])
+def test_bootstrap_reports_configured_mailbox_capability(contract_factory, mailbox_url):
+    contract = contract_factory(mbx_boot_url=mailbox_url)
+    response = contract.simulate_get("/bootstrap/config")
+    assert response.status_code == 200
+    assert response.json["bootstrap"]["mailbox_enabled"] is bool(mailbox_url)
 
 
 def test_persisted_v1_boot_hab_accepts_v2_client_event(tmp_path):
@@ -209,8 +218,9 @@ def test_cesr_ingress_rejects_missing_state_attachment_signature_and_malformed_b
     malformed = contract.simulate_post(
         "/onboarding",
         body=b"not-json",
-        headers={"Content-Type": CESR_CONTENT_TYPE, CESR_ATTACHMENT_HEADER: ""},
+        headers={"Content-Type": CESR_CONTENT_TYPE, CESR_ATTACHMENT_HEADER: "", "Origin": "https://wallet.example"},
     )
+    assert malformed.headers["Access-Control-Allow-Origin"] == "*"
     assert malformed.status_code == 400
     assert malformed.json["title"] == "Malformed JSON"
 
@@ -343,3 +353,36 @@ def test_surface_rejects_key_events_that_do_not_advance_accepted_state(contract,
 
     assert response.status_code == 409
     assert response.json["title"] == "Key state pending"
+
+
+def test_cors_preflight_for_signed_onboarding(contract):
+    requested = "content-type, cesr-attachment, cesr-destination"
+    response = contract.simulate_options("/onboarding", headers={
+        "Origin": "https://wallet.example",
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": requested,
+    })
+    assert response.status_code == 200
+    assert response.headers["Access-Control-Allow-Origin"] == "*"
+    assert "POST" in response.headers["Access-Control-Allow-Methods"].split(", ")
+    assert response.headers["Access-Control-Allow-Headers"] == requested
+    assert "Access-Control-Allow-Credentials" not in response.headers
+
+
+def test_browser_origin_allowlist(contract_factory):
+    origin = "https://wallet.example"
+    contract = contract_factory(cors_allow_origins="HTTPS://Wallet.Example:443, http://127.1:4173")
+    allowed = contract.simulate_get("/bootstrap/config", headers={"Origin": origin})
+    assert allowed.headers["Access-Control-Allow-Origin"] == origin
+    assert {"cesr-attachment", "keri-aid"} <= set(allowed.headers["Access-Control-Expose-Headers"].split(", "))
+    assert allowed.headers["Vary"] == "Origin"
+    preflight = contract.simulate_options("/onboarding", headers={
+        "Origin": "http://127.0.0.1:4173",
+        "Access-Control-Request-Method": "POST",
+    })
+    assert preflight.headers["Access-Control-Allow-Origin"] == "http://127.0.0.1:4173"
+    assert "POST" in preflight.headers["Access-Control-Allow-Methods"].split(", ")
+    for other in ("https://other.example", "https://wallet.example:8443", "http://wallet.example"):
+        blocked = contract.simulate_get("/bootstrap/config", headers={"Origin": other})
+        assert "Access-Control-Allow-Origin" not in blocked.headers
+        assert blocked.headers["Vary"] == "Origin"
