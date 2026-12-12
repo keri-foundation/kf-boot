@@ -9,7 +9,7 @@ from keri.core import eventing
 from keri.kering import Kinds, Vrsn_1_0, Vrsn_2_0
 
 from kfboot.app import create_app
-from kfboot.onboarding import _clientIp
+from kfboot.clientip import resolveClientIp
 
 from .support import (
     build_exn,
@@ -142,9 +142,9 @@ def test_persisted_v1_boot_hab_accepts_v2_client_event(tmp_path):
 
 
 def test_client_ip_normalizes_hio_tuple_remote_addr():
-    assert _clientIp(("198.51.100.20", 49152)) == "198.51.100.20"
-    assert _clientIp("198.51.100.20") == "198.51.100.20"
-    assert _clientIp(None) == ""
+    assert resolveClientIp(("198.51.100.20", 49152), None, frozenset()) == "198.51.100.20"
+    assert resolveClientIp("198.51.100.20", None, frozenset()) == "198.51.100.20"
+    assert resolveClientIp(None, None, frozenset()) == ""
 
 
 def test_health_reports_cleanup_runtime_failure_when_cleanup_should_be_running(contract_factory):

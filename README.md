@@ -319,6 +319,9 @@ Optional environment:
 - `KF_BOOT_ONBOARDING_PATH`
 - `KF_BOOT_ACCOUNT_PATH`
 - `KF_BOOT_SESSION_TTL_SECONDS`
+- `KF_BOOT_TRUSTED_PROXIES`: comma-separated IPs of reverse proxies whose
+  `X-Forwarded-For` is trusted (rightmost entry) for per-IP limits; default
+  empty, meaning use the socket peer.
 
 
 ## CLI Commands

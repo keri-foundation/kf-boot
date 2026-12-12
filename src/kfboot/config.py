@@ -8,6 +8,8 @@ from urllib.parse import urlsplit
 
 from keri import help
 
+from kfboot.clientip import parseTrustedProxies
+
 logger = help.ogler.getLogger(__name__)
 
 
@@ -344,6 +346,8 @@ class Config:
     mbx_boot_url: str = ""
     mailbox_limit_per_account: int = 10
     cors_allow_origins: str | tuple[str, ...] = "*"
+    # Socket peers whose X-Forwarded-For is trusted for client IP (e.g. a reverse proxy)
+    trusted_proxies: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         origins = self.cors_allow_origins
@@ -634,4 +638,5 @@ class Config:
             expired_account_retention_seconds=float(
                 _env("EXPIRED_ACCOUNT_RETENTION_SECONDS", "0")
             ),
+            trusted_proxies=parseTrustedProxies(_env("TRUSTED_PROXIES", "")),
         )
